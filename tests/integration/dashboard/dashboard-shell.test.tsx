@@ -58,6 +58,12 @@
  *    guarantee, and each point's drill-down lists that measure's tasks
  *    only (FR-062).
  *
+ * 8. The masthead carries everything a screenshot of the report has
+ *    to stand on its own with — the workspace, the scope, the
+ *    reporting period and the freshness (DESIGN.md › The Masthead
+ *    Rule). BSOD-785 trims the masthead's height; this is the
+ *    contract that trim must not cost anything from.
+ *
  * Test-first discipline
  * ---------------------
  * Per Constitution Principle III this file lands with the failing test
@@ -1072,5 +1078,90 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
       "data-view-state",
       "empty",
     );
+  });
+});
+
+/* -------------------------------------------------------------------------- */
+/* The masthead (BSOD-785)                                                    */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * The masthead is the header a screenshot of the report has to stand on
+ * its own with: the workspace, the scope, the reporting period and the
+ * freshness of the data (DESIGN.md › The Masthead Rule).
+ *
+ * BSOD-785 trims the masthead's HEIGHT — the spacing it takes on the
+ * page — so what the trim must not cost anything from is pinned here:
+ * the title, the scope line (workspace, scope and period), the
+ * Settings navigation and the freshness row.
+ *
+ * Test-first discipline
+ * ---------------------
+ * The trim itself is presentational, so the assertion that bites is the
+ * contract the trim could have broken: remove the freshness row (or the
+ * scope line) from the masthead and this test fails. The measured
+ * height reduction is evidenced by the before/after captures in
+ * `docs/visual-qa/` — jsdom lays nothing out, so it can say nothing
+ * about height.
+ */
+describe("BSOD-785 — the dashboard masthead", () => {
+  beforeEach(async () => {
+    await db.credentials.clear();
+    await db.workspaces.clear();
+    await db.refreshSessions.clear();
+    await db.projects.clear();
+    await db.portfolios.clear();
+    await db.users.clear();
+    await db.tasks.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("carries the title, the scope line, the reporting period and the freshness", async () => {
+    await seedCommittedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    const masthead = document.querySelector<HTMLElement>(
+      ".td-dashboard__masthead",
+    );
+    expect(masthead).not.toBeNull();
+    // The masthead is the page's header landmark, not a plain block.
+    expect(masthead?.tagName).toBe("HEADER");
+    const header = within(masthead as HTMLElement);
+
+    // The title.
+    expect(
+      header.getByRole("heading", { level: 1, name: /team dash/i }),
+    ).toBeInTheDocument();
+
+    // The scope line: the workspace, the scope and the reporting
+    // period the report covers. The project count arrives with the
+    // live cache read, so the line settles after the first paint.
+    const scope = await screen.findByTestId("dashboard-scope");
+    await waitFor(() => {
+      expect(scope).toHaveTextContent("1 project");
+    });
+    expect(scope).toHaveTextContent("Team Dash Workspace");
+    expect(scope).toHaveTextContent(/Last \d+ days/);
+
+    // The navigation stays inline in the masthead.
+    expect(header.getByTestId("nav-settings")).toHaveAttribute(
+      "href",
+      "/settings",
+    );
+
+    // The freshness row is still in the header: the refresh status
+    // (the cached-versus-fresh label) and the refresh action.
+    const freshness = masthead?.querySelector<HTMLElement>(
+      ".td-dashboard__freshness",
+    );
+    expect(freshness).not.toBeNull();
+    const row = within(freshness as HTMLElement);
+    expect(row.getByTestId("refresh-status")).toBeInTheDocument();
+    expect(row.getByTestId("freshness-banner")).toBeInTheDocument();
   });
 });

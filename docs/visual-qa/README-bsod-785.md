@@ -10,9 +10,9 @@ range and freshness).
 | File                                   | State  | View    | Masthead height | Bottom margin | Contract shown                                                                           |
 | -------------------------------------- | ------ | ------- | --------------- | ------------- | ---------------------------------------------------------------------------------------- |
 | `bsod-785-masthead-before-desktop.png` | Before | 1280 px | 240 px          | 16 px         | The masthead as it was: the title, the scope line, the Settings link, the freshness row. |
-| `bsod-785-masthead-after-desktop.png`  | After  | 1280 px | 212 px          | 12 px         | The same masthead, 28 px shorter, stating the same things.                               |
+| `bsod-785-masthead-after-desktop.png`  | After  | 1280 px | 200 px          | 12 px         | The same masthead, 40 px shorter, stating the same things.                               |
 | `bsod-785-masthead-before-narrow.png`  | Before | 390 px  | 334 px          | 16 px         | The masthead wrapped at phone width, before the trim.                                    |
-| `bsod-785-masthead-after-narrow.png`   | After  | 390 px  | 302 px          | 12 px         | The same wrapped masthead, 32 px shorter.                                                |
+| `bsod-785-masthead-after-narrow.png`   | After  | 390 px  | 290 px          | 12 px         | The same wrapped masthead, 44 px shorter.                                                |
 
 The captures are of the REAL dashboard in Chromium: the dev server
 with the MSW fixtures, walked through the first-run flow (token →
@@ -21,14 +21,13 @@ a freshness label and the report below it is populated.
 
 ## What the trim is
 
-Three spacings, all of them token-driven (`src/styles/global.css`):
+Three spacing adjustments in `src/styles/global.css` use tokens for nonzero values:
 
-- the masthead's row gap (`--td-space-3` → `--td-space-2`) and the
-  freshness row's own top margin (`--td-space-3` → `--td-space-2`),
-  which were adding up to a double gap between the title row and the
-  freshness row;
+- the masthead's row gap (`--td-space-3` → `--td-space-2`) now owns the
+  separation from the freshness row; its own top margin (`--td-space-3`
+  → `0`) is removed so the two spacings no longer stack;
 - the refresh controls' trailing margin inside the freshness row
-  (`--td-space-5` → `--td-space-1`) — spacing the pre-masthead layout
+  (`--td-space-5` → `0`) — spacing the pre-masthead layout
   needed, where the masthead's own bottom margin is that separation
   now;
 - the masthead's bottom margin (`--td-space-4` → `--td-space-3`).
@@ -51,6 +50,8 @@ app's stylesheet on its way to the browser (the app's CSP is
 `style-src 'self'`, so the override cannot be an inline `<style>`).
 The script prints the measurement it took for each capture and fails
 if the masthead overflows its own box at either viewport.
+It uses Playwright's installed Chromium unless `VISUAL_QA_CHROMIUM_PATH`
+points to another browser executable.
 
 ## What the captures do NOT pin
 

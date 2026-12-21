@@ -20,19 +20,16 @@
  * is a visual contract).
  */
 import { spawn } from "node:child_process";
-import { homedir } from "node:os";
 import { resolve } from "node:path";
 
-import { chromium } from "playwright-core";
+import { chromium } from "@playwright/test";
 
 const root = process.cwd();
 const port = Number(process.env.VISUAL_QA_PORT ?? 5199);
 const baseUrl = `http://127.0.0.1:${port}/`;
 const outputDir = resolve(root, "docs/visual-qa");
-const chromiumPath = resolve(
-  homedir(),
-  ".cache/ms-playwright/chromium-1234/chrome-linux64/chrome",
-);
+const chromiumPath =
+  process.env.VISUAL_QA_CHROMIUM_PATH ?? chromium.executablePath();
 
 /**
  * The masthead spacing BSOD-785 replaced: the row gap and the masthead's
@@ -69,7 +66,16 @@ const FIXTURE_TOKEN = "0/1234567890abcdef1234567890abcdef";
 async function startDevServer() {
   const server = spawn(
     "npm",
-    ["run", "dev", "--", "--port", String(port), "--host", "127.0.0.1"],
+    [
+      "run",
+      "dev",
+      "--",
+      "--port",
+      String(port),
+      "--host",
+      "127.0.0.1",
+      "--strictPort",
+    ],
     {
       cwd: root,
       env: { ...process.env, VITE_USE_MOCKS: "1" },
@@ -79,11 +85,24 @@ async function startDevServer() {
       detached: true,
     },
   );
-  server.stdout.on("data", () => {});
-  server.stderr.on("data", () => {});
+  let serverOutput = "";
+  let serverFailure;
+  const captureOutput = (chunk) => {
+    serverOutput = `${serverOutput}${chunk}`.slice(-8_000);
+  };
+  server.stdout.on("data", captureOutput);
+  server.stderr.on("data", captureOutput);
+  server.on("error", (error) => {
+    serverFailure = error;
+  });
 
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
+    if (serverFailure || server.exitCode !== null) {
+      throw new Error(
+        `Dev server exited before becoming ready: ${serverFailure ?? server.exitCode}\n${serverOutput}`,
+      );
+    }
     try {
       const response = await fetch(baseUrl);
       if (response.ok) {
@@ -95,7 +114,9 @@ async function startDevServer() {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   stopDevServer(server);
-  throw new Error(`The dev server did not start on ${baseUrl}`);
+  throw new Error(
+    `The dev server did not start on ${baseUrl}\n${serverOutput}`,
+  );
 }
 
 /** Stops the dev server's process group. */
@@ -130,7 +151,7 @@ async function openTheDashboard(page) {
   await page.getByTestId("empty-dashboard-refresh-button").waitFor();
   await page.getByTestId("empty-dashboard-refresh-button").click();
   await page.getByTestId("filter-pill-bar").waitFor({ timeout: 30_000 });
-  await page.waitForTimeout(500);
+  await page.getByTestId("freshness-banner").waitFor({ timeout: 30_000 });
 }
 
 /** The masthead's box, and the space it takes before the report. */
@@ -166,12 +187,12 @@ const VIEWPORTS = [
 ];
 
 const server = await startDevServer();
-const browser = await chromium.launch({
-  headless: true,
-  executablePath: chromiumPath,
-});
-
+let browser;
 try {
+  browser = await chromium.launch({
+    headless: true,
+    executablePath: chromiumPath,
+  });
   for (const viewport of VIEWPORTS) {
     for (const state of ["before", "after"]) {
       const context = await browser.newContext({
@@ -215,6 +236,6 @@ try {
     }
   }
 } finally {
-  await browser.close();
+  await browser?.close();
   stopDevServer(server);
 }

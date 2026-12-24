@@ -844,7 +844,7 @@ export function BacklogView({
     series.series.trend,
     first?.incompleteCount ?? 0,
     last?.incompleteCount ?? 0,
-    (value) => String(value),
+    String,
   );
   const effortTrend = trendSentence(
     "incomplete estimated effort",

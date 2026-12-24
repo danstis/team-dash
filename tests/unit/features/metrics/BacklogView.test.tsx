@@ -445,40 +445,48 @@ describe("BacklogView", () => {
     expect(screen.queryByTestId("backlog-trend-chart")).not.toBeInTheDocument();
   });
 
-  it("scopes the backlog by portfolio", () => {
-    renderView();
-
-    chooseScope("portfolio", "portfolio-growth");
-
-    // Only Apollo belongs to the portfolio.
-    expect(currentCount()).toBe("2");
-    expect(currentEffort()).toBe("3 h");
-  });
-
-  it("resolves a portfolio's projects from the portfolio's own edge list", () => {
-    renderView();
-
-    // Apollo names no portfolio at all — the ingested project rows
-    // leave `portfolioGids` empty — so only the portfolio's own row
-    // can resolve the membership.
-    chooseScope("portfolio", "portfolio-growth");
-
-    expect(currentCount()).toBe("2");
-    expect(screen.getByTestId("backlog-summary")).toHaveTextContent(
-      "Portfolio: Growth",
-    );
-  });
-
-  it("resolves a portfolio's projects from the projects that name it", () => {
-    renderView();
-
-    // The Legacy portfolio owns no project on its own row; Borealis
-    // names it instead. Both sides of the edge are read.
-    chooseScope("portfolio", "portfolio-legacy");
-
-    expect(currentCount()).toBe("2");
-    expect(currentEffort()).toBe("30 min");
-  });
+  it.each([
+    {
+      membership: "the portfolio's edge list",
+      portfolioGid: "portfolio-growth",
+      projects: PROJECTS,
+      count: "2",
+      effort: "3 h",
+      summary: "Portfolio: Growth",
+    },
+    {
+      membership: "the union of both edge lists",
+      portfolioGid: "portfolio-growth",
+      projects: PROJECTS.map((project) =>
+        project.gid === "project-borealis"
+          ? {
+              ...project,
+              portfolioGids: [...project.portfolioGids, "portfolio-growth"],
+            }
+          : project,
+      ),
+      count: "4",
+      effort: "3 h 30 min",
+      summary: "Portfolio: Growth",
+    },
+    {
+      membership: "the project's edge list",
+      portfolioGid: "portfolio-legacy",
+      projects: PROJECTS,
+      count: "2",
+      effort: "30 min",
+      summary: "Portfolio: Legacy",
+    },
+  ])(
+    "scopes the backlog by portfolio through $membership",
+    ({ projects, portfolioGid, count, effort, summary }) => {
+      renderView({ projects });
+      chooseScope("portfolio", portfolioGid);
+      expect(currentCount()).toBe(count);
+      expect(currentEffort()).toBe(effort);
+      expect(screen.getByTestId("backlog-summary")).toHaveTextContent(summary);
+    },
+  );
 
   it("shows no task at all for a portfolio that owns no project", () => {
     renderView();

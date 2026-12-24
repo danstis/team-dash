@@ -130,6 +130,11 @@ import type {
 import { formatDate } from "../../shared/format";
 import { useOnlineStatus } from "../../shared/hooks/useOnlineStatus";
 import { LoadingState } from "../../shared/states/LoadingState";
+import { BacklogDrillDown } from "../metrics/BacklogDrillDown";
+import {
+  BacklogView,
+  type BacklogDrillDownSelection,
+} from "../metrics/BacklogView";
 import {
   CountEffortToggle,
   GroupBySelector,
@@ -530,6 +535,14 @@ export function ReportingDashboard(): ReactElement {
     null,
   );
 
+  /**
+   * The backlog figure the reader drilled into (FR-067). It carries the
+   * metric results the figure came from, so the backlog drill-down
+   * shows the very list behind the very figure.
+   */
+  const [backlogSelection, setBacklogSelection] =
+    useState<BacklogDrillDownSelection | null>(null);
+
   /** The task the drawer describes. */
   const selectedTask = useMemo(
     () => tasks.find((task) => task.gid === selectedTaskGid) ?? null,
@@ -715,6 +728,22 @@ export function ReportingDashboard(): ReactElement {
             }}
           />
 
+          {/* US5 — the backlog size and direction, with the scope in
+              force and every figure drillable to its own task list. */}
+          <BacklogView
+            metricTasks={metricTasks}
+            projects={projects}
+            users={users}
+            portfolios={portfolios}
+            teams={teams}
+            criteria={criteria}
+            range={{ start: reportingRange.start, end: reportingRange.end }}
+            context={metricContext}
+            onDrillDown={(selection): void => {
+              setBacklogSelection(selection);
+            }}
+          />
+
           {metricTasks.length === 0 ? (
             <EmptyDashboard
               state="empty"
@@ -775,6 +804,21 @@ export function ReportingDashboard(): ReactElement {
               timezone={TIMEZONE}
               onClose={() => {
                 setPanelSelection(null);
+              }}
+            />
+          ) : null}
+
+          {backlogSelection !== null ? (
+            <BacklogDrillDown
+              figure={backlogSelection.figure}
+              current={backlogSelection.current}
+              series={backlogSelection.series}
+              tasks={tasks}
+              users={userOptions}
+              projects={projectOptions}
+              timezone={TIMEZONE}
+              onClose={() => {
+                setBacklogSelection(null);
               }}
             />
           ) : null}

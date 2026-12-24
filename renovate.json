@@ -6,7 +6,9 @@
     "helpers:githubDigestChangelogs"
   ],
   "pinDigests": true,
-  "dependencyDashboard": true,
+  "dependencyDashboard": {
+    "enabled": true
+  },
   "minimumReleaseAge": "3 days",
   "internalChecksFilter": "none",
   "osvVulnerabilityAlerts": true,

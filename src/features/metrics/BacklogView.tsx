@@ -168,8 +168,8 @@ export interface BacklogScopeOption {
   /** The words shown for the choice. */
   readonly label: string;
   /**
-   * Whether the label is a raw identifier, which is set in monospace
-   * (DESIGN.md › The Raw Means Raw Rule).
+   * Whether the label is a raw identifier. The summary sets a raw
+   * label in monospace (DESIGN.md › The Raw Means Raw Rule).
    */
   readonly raw: boolean;
 }
@@ -366,8 +366,8 @@ function scopeFromValue(value: string): BacklogScope | null {
  *
  * The reporting teams are the ones the CURRENT mapping names — the
  * metric's own scope — so a team that only exists as a local override
- * is offered too. A team with no name is shown as its raw gid, in
- * monospace (The Raw Means Raw Rule).
+ * is offered too. A team with no name is shown as its raw gid, and the
+ * summary sets that raw gid in monospace (The Raw Means Raw Rule).
  */
 function scopeOptions(
   projects: readonly Project[],

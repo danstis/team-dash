@@ -670,6 +670,10 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
       screen.getByTestId("work-added-completed-chart"),
     ).toBeInTheDocument();
 
+    // US5 — the backlog section is mounted on the live route too, not
+    // merely tested in isolation.
+    expect(screen.getByTestId("backlog-view")).toBeInTheDocument();
+
     // The first-run surface is gone — the dashboard has data now.
     expect(screen.queryByTestId("empty-dashboard")).toBeNull();
   });

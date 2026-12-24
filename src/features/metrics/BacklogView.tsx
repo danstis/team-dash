@@ -83,7 +83,14 @@
  * filter contracts, the cached lookup rows it names the scope by, and
  * the shared controls. It performs no I/O and makes no network call.
  */
-import { useMemo, useState, type ReactElement } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useState,
+  type CSSProperties,
+  type ReactElement,
+} from "react";
 import {
   Area,
   AreaChart,
@@ -225,6 +232,16 @@ export interface BacklogViewProps {
    * own task list.
    */
   readonly onDrillDown: (selection: BacklogDrillDownSelection) => void;
+  /**
+   * Called with the scope in force, whenever it changes.
+   *
+   * A drill-down shows the scope that was in force when it was opened,
+   * so the caller needs to hear about the scope to retire that
+   * drill-down rather than leave it showing another scope's figures
+   * (Constitution Principle VII, DESIGN.md › The State Is One Source
+   * Rule).
+   */
+  readonly onScopeChange?: (scope: BacklogScope) => void;
 }
 
 /**
@@ -262,6 +279,21 @@ const EFFORT_LABEL = "Incomplete estimated effort";
 /** The heading of the trend. */
 const TREND_HEADING = "Backlog over the period";
 
+/**
+ * The legend of the trend's count↔effort switch. It names the trend
+ * rather than repeating the filter bar's "Show", so the two radio
+ * groups on the page are told apart by their legends (FR-088).
+ */
+const TREND_LEGEND = "Backlog trend";
+
+/**
+ * What the view says when the scope in force holds no incomplete task
+ * at all — today or at any point of the period. A flat zero line and a
+ * table of empty drill-downs would say less than this does.
+ */
+const EMPTY_SCOPE_MESSAGE =
+  "There are no incomplete tasks in this scope, so there is no backlog trend to show.";
+
 /** The height of the chart surface, in pixels. */
 const CHART_HEIGHT = 320;
 
@@ -295,8 +327,8 @@ const WORKSPACE_SCOPE: BacklogScope = { dimension: "workspace", gid: null };
  * The scope choice's control value: the dimension and the value's gid,
  * so one control carries every dimension.
  */
-function scopeValue(option: BacklogScopeOption): string {
-  return `${option.dimension}:${option.gid ?? ""}`;
+function scopeValue(scope: BacklogScope): string {
+  return `${scope.dimension}:${scope.gid ?? ""}`;
 }
 
 /**
@@ -393,6 +425,47 @@ function scopeOptions(
 }
 
 /**
+ * The predicate that narrows the population to a set of projects.
+ *
+ * An EMPTY project list means the scope covers no project at all — not
+ * "no project filter". `matchesProject([])` is the "no project filter"
+ * case and would widen the scope back to the whole workspace, so a
+ * scope that resolves to no project matches nothing instead
+ * (FR-065, Constitution Principle II: the figures must be the ones the
+ * scope in force describes).
+ */
+function matchProjects(projectGids: readonly string[]): TaskPredicate {
+  if (projectGids.length === 0) {
+    return () => false;
+  }
+  return matchesProject([...projectGids]);
+}
+
+/**
+ * The gids of the projects a portfolio covers — the union of the two
+ * sides of the portfolio↔project edge.
+ *
+ * The cache keeps the edge on `Portfolio.projectGids`, because that is
+ * the row the refresh writes the membership into; a project row names
+ * its portfolios in `portfolioGids`, which the ingested project rows
+ * leave empty. Reading only one side would resolve a real portfolio to
+ * no projects at all, so both sides are read and unioned.
+ */
+function portfolioProjectGids(
+  portfolioGid: string,
+  projects: readonly Project[],
+  portfolios: readonly Portfolio[],
+): readonly string[] {
+  const own = portfolios.find(
+    (portfolio) => portfolio.gid === portfolioGid,
+  )?.projectGids;
+  const named = projects
+    .filter((project) => project.portfolioGids.includes(portfolioGid))
+    .map((project) => project.gid);
+  return [...new Set([...(own ?? []), ...named])];
+}
+
+/**
  * The population the scope narrows the metric's tasks to.
  *
  * The project and assignee scopes use the shared domain predicates, so
@@ -405,29 +478,43 @@ function scopeOptions(
 function scopePredicate(
   scope: BacklogScope,
   projects: readonly Project[],
+  portfolios: readonly Portfolio[],
+  criteria: FilterCriteria,
 ): TaskPredicate | null {
   if (scope.gid === null) {
     return null;
   }
   switch (scope.dimension) {
     case "workspace":
-    case "reportingTeam":
       return null;
+    case "reportingTeam": {
+      // The scope and the report's own reporting-team filter COMPOSE: the
+      // scope names one team, the filter may name several. A filter that
+      // names only OTHER teams leaves nothing in scope — and it must NOT
+      // fall back to "no filter", which would show the whole workspace's
+      // backlog under a narrowed label (FR-065, Constitution Principle
+      // II).
+      const selected = criteria.reportingTeamIds;
+      const disjoint =
+        selected !== null &&
+        selected !== undefined &&
+        selected.length > 0 &&
+        !selected.includes(scope.gid);
+      return disjoint ? () => false : null;
+    }
     case "project":
       return matchesProject([scope.gid]);
     case "assignee":
       return matchesAssignee([scope.gid]);
     case "asanaTeam":
-      return matchesProject(
+      return matchProjects(
         projects
           .filter((project) => project.asanaTeamGid === scope.gid)
           .map((project) => project.gid),
       );
     case "portfolio":
-      return matchesProject(
-        projects
-          .filter((project) => project.portfolioGids.includes(scope.gid ?? ""))
-          .map((project) => project.gid),
+      return matchProjects(
+        portfolioProjectGids(scope.gid, projects, portfolios),
       );
   }
 }
@@ -438,15 +525,24 @@ function scopePredicate(
  * The reporting-team scope is the metric's own scope: it is passed as
  * `reportingTeamIds`, which the metric resolves against the current
  * team mapping for every point — historical points included (FR-046).
+ *
+ * The scope and the report's own reporting-team filter COMPOSE rather
+ * than overwrite each other: the scope names the team, the filter
+ * narrows it, and the team in force is the one both admit.
  */
 function scopeCriteria(
   scope: BacklogScope,
   criteria: FilterCriteria,
 ): FilterCriteria {
-  if (scope.dimension === "reportingTeam" && scope.gid !== null) {
-    return { ...criteria, reportingTeamIds: [scope.gid] };
+  if (scope.dimension !== "reportingTeam" || scope.gid === null) {
+    return criteria;
   }
-  return criteria;
+  const selected = criteria.reportingTeamIds;
+  const reportingTeamIds =
+    selected === null || selected === undefined || selected.length === 0
+      ? [scope.gid]
+      : selected.filter((gid) => gid === scope.gid);
+  return { ...criteria, reportingTeamIds };
 }
 
 /**
@@ -503,6 +599,9 @@ function trendSentence(
  * estimate can never make the backlog look smaller than it is.
  */
 function unestimatedSentence(unestimated: number, incomplete: number): string {
+  if (incomplete === 0) {
+    return "There are no incomplete tasks.";
+  }
   if (unestimated === 0) {
     return incomplete === 1
       ? "The 1 incomplete task carries an estimate."
@@ -552,6 +651,8 @@ interface TrendPointProps {
   readonly payload?: TrendRow;
   /** The test id the point carries. */
   readonly testId?: string;
+  /** The inline style the point is drawn with. */
+  readonly style?: CSSProperties;
   /** Called when the point is clicked. */
   readonly onSelect?: (row: TrendRow) => void;
 }
@@ -566,6 +667,7 @@ function TrendPoint({
   cy,
   payload,
   testId,
+  style,
   onSelect,
 }: Readonly<TrendPointProps>): ReactElement | null {
   if (cx === undefined || cy === undefined) {
@@ -579,6 +681,7 @@ function TrendPoint({
       cx={cx}
       cy={cy}
       r={4}
+      style={style}
       onClick={() => {
         if (payload === undefined || onSelect === undefined) {
           return;
@@ -607,6 +710,7 @@ export function BacklogView({
   range,
   context,
   onDrillDown,
+  onScopeChange,
 }: Readonly<BacklogViewProps>): ReactElement {
   /** The scope the backlog is measured over (FR-065). */
   const [scope, setScope] = useState<BacklogScope>(WORKSPACE_SCOPE);
@@ -614,25 +718,71 @@ export function BacklogView({
   /** The view the trend shows: the item count or the estimated effort. */
   const [view, setView] = useState<ChartView>("count");
 
+  /** The id of the scope control, unique to this instance. */
+  const scopeControlId = useId();
+
   /** The scope choices the control offers. */
   const options = useMemo(
     () => scopeOptions(projects, users, portfolios, teams, context.teamMapping),
     [projects, users, portfolios, teams, context.teamMapping],
   );
 
+  /**
+   * The choice the scope in force names. A scope the control no longer
+   * offers — a project the last refresh archived, say — falls back to
+   * the workspace choice, so the control, the summary and the figures
+   * always describe the same scope (FR-065).
+   */
+  const scopeOption = useMemo(
+    () =>
+      options.find(
+        (option) =>
+          option.dimension === scope.dimension && option.gid === scope.gid,
+      ) ?? options[0],
+    [options, scope],
+  );
+
+  /**
+   * The scope the figures are measured over: the choice's own scope.
+   * Every figure below is computed from it, so a scope the control no
+   * longer offers falls back to the workspace in the figures too — not
+   * only in the label.
+   */
+  const effectiveScope = useMemo<BacklogScope>(
+    () => ({
+      dimension: scopeOption.dimension,
+      gid: scopeOption.gid,
+    }),
+    [scopeOption],
+  );
+
+  /**
+   * The scope in force, reported to the caller — so it can retire a
+   * drill-down that was opened under another scope rather than leave it
+   * showing another scope's figures (Constitution Principle VII).
+   */
+  useEffect(() => {
+    onScopeChange?.(effectiveScope);
+  }, [effectiveScope, onScopeChange]);
+
   /** The report's own filters with the scope's criteria added. */
   const scopedCriteria = useMemo(
-    () => scopeCriteria(scope, criteria),
-    [scope, criteria],
+    () => scopeCriteria(effectiveScope, criteria),
+    [effectiveScope, criteria],
   );
 
   /**
    * The population the scope narrows the metric's tasks to.
    */
   const population = useMemo(() => {
-    const predicate = scopePredicate(scope, projects);
+    const predicate = scopePredicate(
+      effectiveScope,
+      projects,
+      portfolios,
+      criteria,
+    );
     return predicate === null ? metricTasks : metricTasks.filter(predicate);
-  }, [scope, projects, metricTasks]);
+  }, [effectiveScope, projects, portfolios, criteria, metricTasks]);
 
   /** The current backlog state (FR-063). */
   const current = useMemo(
@@ -674,20 +824,20 @@ export function BacklogView({
     value: figureOf(point, view),
   }));
 
-  const scopeOption =
-    options.find(
-      (option) =>
-        option.dimension === scope.dimension && option.gid === scope.gid,
-    ) ?? options[0];
-
   const scopeName =
-    scopeOption?.dimension === "workspace" || scopeOption === undefined
+    scopeOption.dimension === "workspace"
       ? "the whole workspace"
       : scopeOption.label;
 
-  const summary = `Incomplete work for ${scopeName}, ${formatDate(
-    range.start,
-  )} – ${formatDate(range.end)}.`;
+  /**
+   * Whether the scope holds an incomplete task at all — today or at any
+   * point of the period. A scope with none has no trend to show, so
+   * the view says so instead of drawing a flat zero line and a table
+   * of empty drill-downs.
+   */
+  const hasIncomplete =
+    current.series.incompleteCount > 0 ||
+    points.some((point) => point.incompleteCount > 0);
 
   const countTrend = trendSentence(
     "incomplete task count",
@@ -717,21 +867,22 @@ export function BacklogView({
     >
       <h2 className="td-backlog__heading">{HEADING}</h2>
       <p className="td-backlog__summary" data-testid="backlog-summary">
-        {summary}
+        Incomplete work for{" "}
+        {scopeOption.raw === true ? (
+          <code data-testid="backlog-scope-raw">{scopeName}</code>
+        ) : (
+          scopeName
+        )}
+        , {formatDate(range.start)} – {formatDate(range.end)}.
       </p>
 
       <div className="td-backlog__scope">
-        <label htmlFor="backlog-scope">{SCOPE_LABEL}</label>
+        <label htmlFor={scopeControlId}>{SCOPE_LABEL}</label>
         <select
-          id="backlog-scope"
+          id={scopeControlId}
           className="td-backlog__scope-select"
           data-testid="backlog-scope"
-          value={scopeValue({
-            dimension: scope.dimension,
-            gid: scope.gid,
-            label: "",
-            raw: false,
-          })}
+          value={scopeValue(scopeOption)}
           onChange={(event): void => {
             const chosen = scopeFromValue(event.target.value);
             if (chosen === null) {
@@ -801,116 +952,140 @@ export function BacklogView({
         )}
       </p>
 
-      <h3 className="td-backlog__trend-heading">{TREND_HEADING}</h3>
+      {hasIncomplete ? (
+        <>
+          <h3 className="td-backlog__trend-heading">{TREND_HEADING}</h3>
 
-      <CountEffortToggle
-        value={view}
-        onChange={setView}
-        legend="Show"
-        countLabel={COUNT_LABEL}
-        effortLabel={EFFORT_LABEL}
-      />
+          <CountEffortToggle
+            value={view}
+            onChange={setView}
+            legend={TREND_LEGEND}
+            countLabel={COUNT_LABEL}
+            effortLabel={EFFORT_LABEL}
+          />
 
-      <p
-        className="td-backlog__trend-summary"
-        data-testid="backlog-trend-summary"
-      >
-        {countTrend} {effortTrend}
-      </p>
-
-      <div className="td-backlog__figure" data-testid="backlog-trend-chart">
-        <ResponsiveContainer
-          width="100%"
-          height={CHART_HEIGHT}
-          initialDimension={INITIAL_DIMENSION}
-        >
-          <AreaChart
-            data={rows as readonly TrendRow[]}
-            margin={CHART_MARGIN}
-            accessibilityLayer={false}
-            role="img"
-            aria-label={chartLabel}
+          <p
+            className="td-backlog__trend-summary"
+            data-testid="backlog-trend-summary"
           >
-            <CartesianGrid className="td-backlog__grid" vertical={false} />
-            <XAxis
-              className="td-backlog__axis"
-              dataKey="label"
-              tickLine={false}
-            />
-            <YAxis
-              className="td-backlog__axis"
-              tickLine={false}
-              width={VALUE_AXIS_WIDTH}
-            />
-            <Tooltip
-              formatter={(value) => formatFigure(view, toNumber(value))}
-            />
-            <Area
-              type="monotone"
-              dataKey="value"
-              name={figureName(view)}
-              className="td-backlog__area"
-              strokeWidth={2}
-              isAnimationActive={false}
-              dot={
-                <TrendPoint
-                  testId="backlog-trend-point"
-                  onSelect={drillDownPoint}
-                />
-              }
-              activeDot={
-                <TrendPoint
-                  testId="backlog-trend-point"
-                  onSelect={drillDownPoint}
-                />
-              }
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
+            {countTrend} {effortTrend}
+          </p>
 
-      <table className="td-backlog__table" data-testid="backlog-trend-table">
-        <caption>{figureName(view)} per day</caption>
-        <thead>
-          <tr>
-            <th scope="col">Date</th>
-            <th scope="col">{figureName(view)}</th>
-            <th scope="col">
-              <span className="td-visually-hidden">Drill down</span>
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {points.map((point) => {
-            const value = figureOf(point, view);
-            return (
-              <tr
-                key={point.date}
-                data-testid="backlog-trend-row"
-                data-date={point.date}
+          <div className="td-backlog__figure" data-testid="backlog-trend-chart">
+            <ResponsiveContainer
+              width="100%"
+              height={CHART_HEIGHT}
+              initialDimension={INITIAL_DIMENSION}
+            >
+              <AreaChart
+                data={rows}
+                margin={CHART_MARGIN}
+                accessibilityLayer={false}
+                role="img"
+                aria-label={chartLabel}
               >
-                <th scope="row">{formatDate(point.date)}</th>
-                <td data-testid="backlog-trend-value">
-                  {formatFigure(view, value)}
-                </td>
-                <td>
-                  <button
-                    type="button"
-                    className="td-backlog__drill-down"
-                    data-testid="backlog-trend-drill-down"
-                    data-date={point.date}
-                    onClick={() => {
-                      drillDown({ kind: "historical", view, date: point.date });
-                    }}
-                  >
-                    {drillDownLabel(view, value)}
-                  </button>
-                </td>
+                <CartesianGrid className="td-backlog__grid" vertical={false} />
+                <XAxis
+                  className="td-backlog__axis"
+                  dataKey="label"
+                  tickLine={false}
+                />
+                <YAxis
+                  className="td-backlog__axis"
+                  tickLine={false}
+                  width={VALUE_AXIS_WIDTH}
+                  allowDecimals={false}
+                  tickFormatter={(value: number) => formatFigure(view, value)}
+                />
+                <Tooltip
+                  formatter={(value) => formatFigure(view, toNumber(value))}
+                  contentStyle={{
+                    backgroundColor: "var(--td-chart-surface)",
+                    borderColor: "var(--td-color-border)",
+                    color: "var(--td-color-text-primary)",
+                  }}
+                  itemStyle={{ color: "var(--td-color-text-primary)" }}
+                  labelStyle={{ color: "var(--td-color-text-secondary)" }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="value"
+                  name={figureName(view)}
+                  className="td-backlog__area"
+                  strokeWidth={2}
+                  isAnimationActive={false}
+                  dot={
+                    <TrendPoint
+                      testId="backlog-trend-point"
+                      onSelect={drillDownPoint}
+                    />
+                  }
+                  activeDot={
+                    <TrendPoint
+                      style={{ pointerEvents: "none" }}
+                      onSelect={drillDownPoint}
+                    />
+                  }
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+
+          <table
+            className="td-backlog__table"
+            data-testid="backlog-trend-table"
+          >
+            <caption>{figureName(view)} per day</caption>
+            <thead>
+              <tr>
+                <th scope="col">Date</th>
+                <th scope="col">{figureName(view)}</th>
+                <th scope="col">
+                  <span className="td-visually-hidden">Drill down</span>
+                </th>
               </tr>
-            );
-          })}
-        </tbody>
-      </table>
+            </thead>
+            <tbody>
+              {points.map((point) => {
+                const value = figureOf(point, view);
+                return (
+                  <tr
+                    key={point.date}
+                    data-testid="backlog-trend-row"
+                    data-date={point.date}
+                  >
+                    <th scope="row">{formatDate(point.date)}</th>
+                    <td data-testid="backlog-trend-value">
+                      {formatFigure(view, value)}
+                    </td>
+                    <td>
+                      <button
+                        type="button"
+                        className="td-backlog__drill-down"
+                        data-testid="backlog-trend-drill-down"
+                        data-date={point.date}
+                        onClick={() => {
+                          drillDown({
+                            kind: "historical",
+                            view,
+                            date: point.date,
+                          });
+                        }}
+                      >
+                        {drillDownLabel(view, value)}
+                      </button>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </>
+      ) : (
+        <p className="td-backlog__empty" data-testid="backlog-empty">
+          {EMPTY_SCOPE_MESSAGE}
+        </p>
+      )}
 
       {/* FR-066 — a historical effort figure uses each task's CURRENT
           estimate, applied to the days the task was incomplete, and the

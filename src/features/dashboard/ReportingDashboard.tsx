@@ -93,7 +93,13 @@
  * domain metric it renders. It performs no Asana call of its own and
  * writes nothing to storage.
  */
-import { useCallback, useMemo, useState, type ReactElement } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactElement,
+} from "react";
 import { Link } from "react-router";
 import { useLiveQuery } from "dexie-react-hooks";
 
@@ -134,6 +140,7 @@ import { BacklogDrillDown } from "../metrics/BacklogDrillDown";
 import {
   BacklogView,
   type BacklogDrillDownSelection,
+  type BacklogScope,
 } from "../metrics/BacklogView";
 import {
   CountEffortToggle,
@@ -543,6 +550,45 @@ export function ReportingDashboard(): ReactElement {
   const [backlogSelection, setBacklogSelection] =
     useState<BacklogDrillDownSelection | null>(null);
 
+  /**
+   * The scope the backlog is measured over (FR-065), as the backlog
+   * view reports it.
+   *
+   * The drill-down shows the scope that was in force when it was
+   * opened, so the dashboard has to hear about the scope to retire
+   * that drill-down when the scope changes — otherwise the panel keeps
+   * showing another scope's figures under the new scope's heading
+   * (Constitution Principle VII, DESIGN.md › The State Is One Source
+   * Rule).
+   */
+  const [backlogScope, setBacklogScope] = useState<BacklogScope>({
+    dimension: "workspace",
+    gid: null,
+  });
+
+  /**
+   * The scope the backlog view reports. The comparison keeps the state
+   * put when the scope has not really changed, so the retirement below
+   * only fires on a real change.
+   */
+  const handleBacklogScopeChange = useCallback((next: BacklogScope): void => {
+    setBacklogScope((previous) =>
+      previous.dimension === next.dimension && previous.gid === next.gid
+        ? previous
+        : next,
+    );
+  }, []);
+
+  /**
+   * The drill-down is retired when the figures it shows would no
+   * longer be the figures on screen: a new scope, new report filters
+   * or new cached tasks all change what the backlog says, and a
+   * drill-down that outlived them would contradict the view above it.
+   */
+  useEffect(() => {
+    setBacklogSelection(null);
+  }, [backlogScope, criteria, metricTasks]);
+
   /** The task the drawer describes. */
   const selectedTask = useMemo(
     () => tasks.find((task) => task.gid === selectedTaskGid) ?? null,
@@ -715,6 +761,7 @@ export function ReportingDashboard(): ReactElement {
             flags={dataQualityFlags}
             onSelectFlag={(flag): void => {
               setPanelSelection({ kind: "data_quality", flag });
+              setBacklogSelection(null);
             }}
           />
 
@@ -725,6 +772,7 @@ export function ReportingDashboard(): ReactElement {
             groupLabels={groupLabels}
             onDrillDown={(request): void => {
               setPanelSelection({ kind: "metric", request });
+              setBacklogSelection(null);
             }}
           />
 
@@ -739,8 +787,10 @@ export function ReportingDashboard(): ReactElement {
             criteria={criteria}
             range={{ start: reportingRange.start, end: reportingRange.end }}
             context={metricContext}
+            onScopeChange={handleBacklogScopeChange}
             onDrillDown={(selection): void => {
               setBacklogSelection(selection);
+              setPanelSelection(null);
             }}
           />
 

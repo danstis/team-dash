@@ -42,10 +42,9 @@
  * Test-first discipline
  * ---------------------
  * Per Constitution Principle III this file lands with the failing test
- * first: the Red phase fails with "Failed to resolve import
- * '../../../src/features/metrics/BacklogView'", and the same file goes
- * green once the view is implemented and mounted on `/` — with no
- * test-side change.
+ * first: the Red phase fails because the live route mounts no backlog
+ * view at all, and the same file goes green once the view is
+ * implemented and mounted on `/` — with no test-side change.
  *
  * Determinism
  * ------------
@@ -110,6 +109,13 @@ const USER_GID = "1200000000000020";
 /** The seeded Asana team's gid (the projects' default reporting team). */
 const TEAM_GID = "1200000000000010";
 
+/**
+ * The gid of an Asana team that owns no project in this workspace — the
+ * scope that must measure nothing at all, rather than the whole
+ * workspace's backlog.
+ */
+const TEAM_WITHOUT_PROJECTS_GID = "1200000000000011";
+
 /** The first open, estimated task. */
 const TASK_OPEN_GID = "task-open";
 
@@ -124,7 +130,7 @@ const TASK_CLOSED_GID = "task-closed";
 
 /** An ISO instant `days` days before the test run. */
 function daysAgo(days: number): string {
-  return new Date(Date.now() - days * 86_864_000).toISOString();
+  return new Date(Date.now() - days * 86_400_000).toISOString();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -219,7 +225,9 @@ async function seedOneCompletedRefresh(): Promise<void> {
       name: "Web App",
       workspaceGid: smallDatasetWorkspaceGid,
       asanaTeamGid: TEAM_GID,
-      portfolioGids: [PORTFOLIO_GID],
+      // The ingested project rows carry no portfolio membership — the
+      // portfolio→project edge lives on the portfolio's own row.
+      portfolioGids: [],
       archived: false,
     },
     {
@@ -237,6 +245,18 @@ async function seedOneCompletedRefresh(): Promise<void> {
     workspaceGid: smallDatasetWorkspaceGid,
     projectGids: [PROJECT_GID],
   });
+  await db.asanaTeams.bulkPut([
+    {
+      gid: TEAM_GID,
+      name: "Delivery",
+      workspaceGid: smallDatasetWorkspaceGid,
+    },
+    {
+      gid: TEAM_WITHOUT_PROJECTS_GID,
+      name: "Unstaffed",
+      workspaceGid: smallDatasetWorkspaceGid,
+    },
+  ]);
   await db.users.put({
     gid: USER_GID,
     name: "Alex Kim",
@@ -361,6 +381,8 @@ describe("BSOD-325 (T083) — the backlog view on `/`", () => {
     await db.refreshSessions.clear();
     await db.projects.clear();
     await db.portfolios.clear();
+    await db.asanaTeams.clear();
+    await db.teamMappingOverrides.clear();
     await db.users.clear();
     await db.tasks.clear();
     await db.snapshots.clear();
@@ -477,6 +499,130 @@ describe("BSOD-325 (T083) — the backlog view on `/`", () => {
     expect(screen.getByTestId("task-detail-name")).toHaveTextContent(
       "Ship the backlog view",
     );
+  });
+
+  it("scopes the backlog by portfolio", async () => {
+    await seedOneCompletedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    await screen.findByTestId("backlog-view");
+
+    // FR-065 — the portfolio's own row carries the portfolio→project
+    // edge (the ingested project rows carry none), so the scope has to
+    // read it from there.
+    fireEvent.change(screen.getByTestId("backlog-scope"), {
+      target: { value: `portfolio:${PORTFOLIO_GID}` },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("backlog-current-count-value"),
+      ).toHaveTextContent("2");
+    });
+    expect(
+      screen.getByTestId("backlog-current-effort-value"),
+    ).toHaveTextContent("2 h 30 min");
+  });
+
+  it("shows no task at all for an Asana team that owns no project", async () => {
+    await seedOneCompletedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    await screen.findByTestId("backlog-view");
+
+    // FR-065 + Constitution Principle II — a scope that resolves to no
+    // project measures nothing. It must NOT fall back to the whole
+    // workspace's backlog.
+    fireEvent.change(screen.getByTestId("backlog-scope"), {
+      target: { value: `asanaTeam:${TEAM_WITHOUT_PROJECTS_GID}` },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("backlog-current-count-value"),
+      ).toHaveTextContent("0");
+    });
+    expect(screen.getByTestId("backlog-empty")).toBeInTheDocument();
+  });
+
+  it("opens the drill-down of the current backlog from the live route", async () => {
+    await seedOneCompletedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    await screen.findByTestId("backlog-view");
+
+    // FR-067 — the current cards open the drill-down of today's
+    // backlog, and the list behind the figure is today's incomplete
+    // tasks.
+    fireEvent.click(screen.getByTestId("backlog-current-count"));
+
+    const drillDown = await screen.findByTestId("backlog-drill-down");
+    expect(drillDown).toBeInTheDocument();
+    expect(screen.getByTestId("drill-down-panel-title")).toHaveTextContent(
+      /Backlog today/,
+    );
+    expect([...drillDownTaskGids()].sort()).toEqual(
+      [TASK_OPEN_GID, TASK_OPEN_TWO_GID, TASK_UNESTIMATED_GID].sort(),
+    );
+
+    // The effort card opens the effort figure of the same list.
+    fireEvent.click(screen.getByTestId("backlog-current-effort"));
+    await waitFor(() => {
+      expect(
+        screen.getByTestId("drill-down-panel-figure-value"),
+      ).toHaveTextContent("2 h 30 min");
+    });
+  });
+
+  it("retires the backlog drill-down when the scope changes", async () => {
+    await seedOneCompletedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    await screen.findByTestId("backlog-view");
+
+    fireEvent.click(screen.getByTestId("backlog-current-count"));
+    expect(await screen.findByTestId("backlog-drill-down")).toBeInTheDocument();
+
+    // Constitution Principle VII + DESIGN.md › The State Is One Source
+    // Rule — a drill-down that outlived its scope would show one
+    // scope's task list under another scope's figures.
+    fireEvent.change(screen.getByTestId("backlog-scope"), {
+      target: { value: `project:${PROJECT_GID}` },
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("backlog-drill-down"),
+      ).not.toBeInTheDocument();
+    });
+  });
+
+  it("retires the backlog drill-down when a report filter changes", async () => {
+    await seedOneCompletedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    await screen.findByTestId("backlog-view");
+
+    fireEvent.click(screen.getByTestId("backlog-current-count"));
+    expect(await screen.findByTestId("backlog-drill-down")).toBeInTheDocument();
+
+    // The report's own filters narrow the backlog too, so a drill-down
+    // opened before the change would show a list the figures above it
+    // no longer describe.
+    fireEvent.click(screen.getByRole("button", { name: /Add filter/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Overdue" }));
+    fireEvent.click(screen.getByLabelText("Overdue"));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("backlog-drill-down"),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it("mounts the backlog view next to the other reporting sections", async () => {

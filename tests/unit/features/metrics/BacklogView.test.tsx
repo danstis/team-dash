@@ -15,7 +15,8 @@
  * 3. The scope control: every FR-065 dimension narrows the population
  *    the metric measures — workspace, reporting team, Asana team,
  *    project, portfolio, assignee — and the reporting team's scope uses
- *    the CURRENT team mapping.
+ *    the CURRENT team mapping. A scope that resolves to no project
+ *    matches NO task, rather than falling back to the whole workspace.
  *
  * 4. The drill-down each figure opens (FR-067): the figure itself and
  *    the metric results behind it, so the list cannot drift from the
@@ -23,6 +24,10 @@
  *
  * 5. The retroactive-estimate disclosure of the historical effort
  *    (FR-066).
+ *
+ * 6. The scope in force is reported to the caller and falls back to
+ *    the workspace when the control stops offering it — so the figures,
+ *    the label and the caller's drill-down can never disagree.
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
@@ -43,6 +48,7 @@ import type {
 import {
   BacklogView,
   type BacklogDrillDownSelection,
+  type BacklogScope,
 } from "../../../../src/features/metrics/BacklogView";
 
 /* -------------------------------------------------------------------------- */
@@ -53,8 +59,13 @@ const day = (value: string): ISODate => value as ISODate;
 const at = (value: string): ISODateTime => value as ISODateTime;
 
 /**
- * The task rows the metric reads. Two projects, two people and one
+ * The task rows the metric reads. Three projects, two people and one
  * unestimated task, so every figure below has a hand-computed answer.
+ *
+ * The tasks sit in TWO Asana teams on purpose: a scope that narrows to
+ * one team has to leave the other team's tasks out, and a scope that
+ * resolves to no team at all has to match nothing — never the whole
+ * workspace.
  */
 const TASKS: readonly FilterableTask[] = [
   {
@@ -107,15 +118,52 @@ const TASKS: readonly FilterableTask[] = [
     priorityOptionId: null,
     estimatedMinutes: null,
   },
+  {
+    gid: "task-6",
+    assigneeGid: "user-alice",
+    projectGids: ["project-cassiopeia"],
+    createdAt: at("2026-03-04T09:00:00.000Z"),
+    dueAt: null,
+    completedAt: null,
+    priorityOptionId: null,
+    estimatedMinutes: 45,
+  },
 ];
 
+/**
+ * A workspace whose only task was completed before the reporting
+ * period opens: the backlog is empty, today and throughout the
+ * period.
+ */
+const FINISHED_TASKS: readonly FilterableTask[] = [
+  {
+    gid: "task-done",
+    assigneeGid: "user-alice",
+    projectGids: ["project-apollo"],
+    createdAt: at("2026-02-01T09:00:00.000Z"),
+    dueAt: null,
+    completedAt: at("2026-02-05T09:00:00.000Z"),
+    priorityOptionId: null,
+    estimatedMinutes: 60,
+  },
+];
+
+/**
+ * The workspace's projects.
+ *
+ * `portfolioGids` is empty on the Apollo row, exactly as
+ * `normaliseProject` leaves every ingested project: the portfolio→project
+ * edge lives on the portfolio's own row. The Borealis row carries the
+ * other side of the edge, so both sides have to be read for a portfolio
+ * to resolve to its projects.
+ */
 const PROJECTS: readonly Project[] = [
   {
     gid: "project-apollo",
     name: "Apollo",
     workspaceGid: "workspace-1",
     asanaTeamGid: "team-platform",
-    portfolioGids: ["portfolio-growth"],
+    portfolioGids: [],
     archived: false,
   },
   {
@@ -123,10 +171,23 @@ const PROJECTS: readonly Project[] = [
     name: "Borealis",
     workspaceGid: "workspace-1",
     asanaTeamGid: "team-platform",
+    portfolioGids: ["portfolio-legacy"],
+    archived: false,
+  },
+  {
+    gid: "project-cassiopeia",
+    name: "Cassiopeia",
+    workspaceGid: "workspace-1",
+    asanaTeamGid: "team-product",
     portfolioGids: [],
     archived: false,
   },
 ];
+
+/** The workspace's projects after Borealis has been archived. */
+const PROJECTS_WITHOUT_BOREALIS: readonly Project[] = PROJECTS.filter(
+  (project) => project.gid !== "project-borealis",
+);
 
 const USERS: readonly User[] = [
   {
@@ -143,16 +204,38 @@ const USERS: readonly User[] = [
   },
 ];
 
+/**
+ * The workspace's Asana teams: the two that own projects, and one that
+ * owns none — the empty scope that must show no tasks at all.
+ */
 const TEAMS: readonly AsanaTeam[] = [
   { gid: "team-platform", name: "Platform", workspaceGid: "workspace-1" },
+  { gid: "team-product", name: "Product", workspaceGid: "workspace-1" },
+  { gid: "team-unstaffed", name: "Unstaffed", workspaceGid: "workspace-1" },
 ];
 
+/**
+ * The workspace's portfolios: one that owns its projects on its own
+ * row, one whose projects name it, and one that owns none.
+ */
 const PORTFOLIOS: readonly Portfolio[] = [
   {
     gid: "portfolio-growth",
     name: "Growth",
     workspaceGid: "workspace-1",
     projectGids: ["project-apollo"],
+  },
+  {
+    gid: "portfolio-legacy",
+    name: "Legacy",
+    workspaceGid: "workspace-1",
+    projectGids: [],
+  },
+  {
+    gid: "portfolio-empty",
+    name: "Empty",
+    workspaceGid: "workspace-1",
+    projectGids: [],
   },
 ];
 
@@ -179,32 +262,59 @@ const CRITERIA: FilterCriteria = {};
 /** The drill-down the view emitted, if any. */
 let emitted: BacklogDrillDownSelection | null = null;
 
-/** Renders the view over the fixture data. */
-function renderView(
-  options: {
-    readonly range?: { readonly start: ISODate; readonly end: ISODate };
-    readonly teamMapping?: MetricContext["teamMapping"];
-  } = {},
-): void {
+/** The scope the view last reported, if any. */
+let reportedScope: BacklogScope | null = null;
+
+/** The props the view is rendered with, so a test can vary one of them. */
+interface ViewOptions {
+  readonly range?: { readonly start: ISODate; readonly end: ISODate };
+  readonly teamMapping?: MetricContext["teamMapping"];
+  readonly tasks?: readonly FilterableTask[];
+  readonly projects?: readonly Project[];
+  readonly criteria?: FilterCriteria;
+}
+
+/**
+ * Renders the view over the fixture data.
+ *
+ * @returns The render result, so a test can re-render the view with
+ * different data — the way a refresh that archives a project does.
+ */
+function renderView(options: ViewOptions = {}): {
+  rerender: (next: ViewOptions) => void;
+} {
   emitted = null;
-  render(
+  reportedScope = null;
+
+  const view = (next: ViewOptions): React.ReactElement => (
     <BacklogView
-      metricTasks={TASKS}
-      projects={PROJECTS}
+      metricTasks={next.tasks ?? TASKS}
+      projects={next.projects ?? PROJECTS}
       users={USERS}
       portfolios={PORTFOLIOS}
       teams={TEAMS}
-      criteria={CRITERIA}
-      range={options.range ?? RANGE}
+      criteria={next.criteria ?? CRITERIA}
+      range={next.range ?? RANGE}
       context={{
         ...CONTEXT,
-        teamMapping: options.teamMapping ?? CONTEXT.teamMapping,
+        teamMapping: next.teamMapping ?? CONTEXT.teamMapping,
       }}
       onDrillDown={(selection): void => {
         emitted = selection;
       }}
-    />,
+      onScopeChange={(scope): void => {
+        reportedScope = scope;
+      }}
+    />
   );
+
+  const result = render(view(options));
+
+  return {
+    rerender: (next: ViewOptions): void => {
+      result.rerender(view(next));
+    },
+  };
 }
 
 /** Chooses a scope in the scope control. */
@@ -238,13 +348,13 @@ describe("BacklogView", () => {
 
     // FR-063 — the current state is a point-in-time state: task-3 was
     // completed on the 6th, so it is out of the backlog today.
-    expect(currentCount()).toBe("4");
-    expect(currentEffort()).toBe("3 h 30 min");
+    expect(currentCount()).toBe("5");
+    expect(currentEffort()).toBe("4 h 15 min");
 
     // FR-066 — the unestimated task is counted separately, so a missing
     // estimate can never make the backlog look smaller than it is.
     expect(screen.getByTestId("backlog-unestimated")).toHaveTextContent(
-      "1 of the 4 incomplete tasks carries no estimate",
+      "1 of the 5 incomplete tasks carries no estimate",
     );
   });
 
@@ -257,14 +367,14 @@ describe("BacklogView", () => {
     expect(rows).toHaveLength(8);
     expect(rows[0]).toHaveAttribute("data-date", "2026-03-02");
     expect(rows[0]).toHaveTextContent("1");
-    expect(rows.at(-1)).toHaveTextContent("4");
+    expect(rows.at(-1)).toHaveTextContent("5");
 
     // The count and the effort are reported separately: both grew here.
     expect(screen.getByTestId("backlog-trend-summary")).toHaveTextContent(
-      "The incomplete task count grew from 1 to 4 over the period.",
+      "The incomplete task count grew from 1 to 5 over the period.",
     );
     expect(screen.getByTestId("backlog-trend-summary")).toHaveTextContent(
-      "The incomplete estimated effort grew from 2 h to 3 h 30 min over the period.",
+      "The incomplete estimated effort grew from 2 h to 4 h 15 min over the period.",
     );
   });
 
@@ -277,11 +387,11 @@ describe("BacklogView", () => {
 
     // FR-061 — the two views are separate, never one blended number.
     expect(screen.getByTestId("backlog-trend-summary")).toHaveTextContent(
-      "The incomplete estimated effort grew from 2 h to 3 h 30 min over the period.",
+      "The incomplete estimated effort grew from 2 h to 4 h 15 min over the period.",
     );
     const rows = screen.getAllByTestId("backlog-trend-row");
     expect(rows[0]).toHaveTextContent("2 h");
-    expect(rows.at(-1)).toHaveTextContent("3 h 30 min");
+    expect(rows.at(-1)).toHaveTextContent("4 h 15 min");
   });
 
   it("scopes the backlog by project", () => {
@@ -302,9 +412,37 @@ describe("BacklogView", () => {
 
     chooseScope("asanaTeam", "team-platform");
 
-    // Both projects belong to the Asana team, so the whole workspace is
-    // in scope.
+    // The Platform team owns Apollo and Borealis, so the Product team's
+    // task is out of scope: the count is below the workspace's.
     expect(currentCount()).toBe("4");
+    expect(currentEffort()).toBe("3 h 30 min");
+  });
+
+  it("narrows the backlog to the tasks of the chosen Asana team", () => {
+    renderView();
+
+    chooseScope("asanaTeam", "team-product");
+
+    // The Product team owns Cassiopeia alone.
+    expect(currentCount()).toBe("1");
+    expect(currentEffort()).toBe("45 min");
+    expect(screen.getByTestId("backlog-summary")).toHaveTextContent(
+      "Asana team: Product",
+    );
+  });
+
+  it("shows no task at all for an Asana team that owns no project", () => {
+    renderView();
+
+    chooseScope("asanaTeam", "team-unstaffed");
+
+    // FR-065 + Constitution Principle II — a scope that resolves to no
+    // project measures nothing. It must NOT fall back to the whole
+    // workspace's backlog.
+    expect(currentCount()).toBe("0");
+    expect(currentEffort()).toBe("0 min");
+    expect(screen.getByTestId("backlog-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("backlog-trend-chart")).not.toBeInTheDocument();
   });
 
   it("scopes the backlog by portfolio", () => {
@@ -317,14 +455,51 @@ describe("BacklogView", () => {
     expect(currentEffort()).toBe("3 h");
   });
 
+  it("resolves a portfolio's projects from the portfolio's own edge list", () => {
+    renderView();
+
+    // Apollo names no portfolio at all — the ingested project rows
+    // leave `portfolioGids` empty — so only the portfolio's own row
+    // can resolve the membership.
+    chooseScope("portfolio", "portfolio-growth");
+
+    expect(currentCount()).toBe("2");
+    expect(screen.getByTestId("backlog-summary")).toHaveTextContent(
+      "Portfolio: Growth",
+    );
+  });
+
+  it("resolves a portfolio's projects from the projects that name it", () => {
+    renderView();
+
+    // The Legacy portfolio owns no project on its own row; Borealis
+    // names it instead. Both sides of the edge are read.
+    chooseScope("portfolio", "portfolio-legacy");
+
+    expect(currentCount()).toBe("2");
+    expect(currentEffort()).toBe("30 min");
+  });
+
+  it("shows no task at all for a portfolio that owns no project", () => {
+    renderView();
+
+    chooseScope("portfolio", "portfolio-empty");
+
+    // FR-065 + Constitution Principle II — a portfolio with no project
+    // measures nothing, not the whole workspace.
+    expect(currentCount()).toBe("0");
+    expect(screen.getByTestId("backlog-empty")).toBeInTheDocument();
+  });
+
   it("scopes the backlog by team member", () => {
     renderView();
 
     chooseScope("assignee", "user-alice");
 
-    // Alice holds task-1 and task-5 today; task-3 is completed.
-    expect(currentCount()).toBe("2");
-    expect(currentEffort()).toBe("2 h");
+    // Alice holds task-1, task-5 and task-6 today; task-3 is
+    // completed.
+    expect(currentCount()).toBe("3");
+    expect(currentEffort()).toBe("2 h 45 min");
   });
 
   it("scopes the backlog by the current reporting team", () => {
@@ -337,6 +512,44 @@ describe("BacklogView", () => {
     // both, so the two scopes are not the same view.
     expect(currentCount()).toBe("2");
     expect(currentEffort()).toBe("3 h");
+  });
+
+  it("composes the scope with the report's own filters", () => {
+    // The report's own filter alone keeps Bo's two tasks.
+    renderView({ criteria: { assigneeGids: ["user-bo"] } });
+    expect(currentCount()).toBe("2");
+
+    cleanup();
+
+    // The scope alone keeps Borealis's two tasks…
+    renderView();
+    chooseScope("project", "project-borealis");
+    expect(currentCount()).toBe("2");
+
+    cleanup();
+
+    // …and the two narrowings together keep the one task both of them
+    // admit: the scope's project AND Bo's tasks.
+    renderView({ criteria: { assigneeGids: ["user-bo"] } });
+    chooseScope("project", "project-borealis");
+    expect(currentCount()).toBe("1");
+    expect(currentEffort()).toBe("30 min");
+  });
+
+  it("composes the reporting-team scope with the report's own reporting-team filter", () => {
+    // The filter and the scope name the same team, so the scope's
+    // team is in force.
+    renderView({ criteria: { reportingTeamIds: ["team-platform"] } });
+    chooseScope("reportingTeam", "team-platform");
+    expect(currentCount()).toBe("2");
+
+    cleanup();
+
+    // A filter that names only OTHER teams leaves nothing in scope — it
+    // must NOT fall back to the whole workspace's backlog.
+    renderView({ criteria: { reportingTeamIds: ["team-other"] } });
+    chooseScope("reportingTeam", "team-platform");
+    expect(currentCount()).toBe("0");
   });
 
   it("offers every scoping dimension the backlog view supports", () => {
@@ -367,7 +580,7 @@ describe("BacklogView", () => {
     // behind it, so the list cannot drift from the figure.
     expect(emitted).not.toBeNull();
     expect(emitted?.figure).toEqual({ kind: "current", view: "count" });
-    expect(emitted?.current.series.incompleteCount).toBe(4);
+    expect(emitted?.current.series.incompleteCount).toBe(5);
     expect(emitted?.series.series.points).toHaveLength(8);
   });
 
@@ -377,7 +590,7 @@ describe("BacklogView", () => {
     fireEvent.click(screen.getByTestId("backlog-current-effort"));
 
     expect(emitted?.figure).toEqual({ kind: "current", view: "effort" });
-    expect(emitted?.current.series.incompleteEffortMinutes).toBe(210);
+    expect(emitted?.current.series.incompleteEffortMinutes).toBe(255);
   });
 
   it("opens the drill-down of a historical point from the trend's table", () => {
@@ -447,24 +660,74 @@ describe("BacklogView", () => {
       target: { value: "nonsense:value" },
     });
 
-    expect(currentCount()).toBe("4");
+    expect(currentCount()).toBe("5");
+  });
+
+  it("reports the scope in force to the caller", () => {
+    renderView();
+
+    chooseScope("project", "project-borealis");
+
+    // The caller has to hear about the scope, so it can retire a
+    // drill-down that was opened under another one.
+    expect(reportedScope).toEqual({
+      dimension: "project",
+      gid: "project-borealis",
+    });
+  });
+
+  it("falls back to the workspace when the scope in force is no longer offered", () => {
+    const { rerender } = renderView();
+
+    chooseScope("project", "project-borealis");
+    expect(currentCount()).toBe("2");
+
+    // A refresh archives the project: the control stops offering it.
+    rerender({ projects: PROJECTS_WITHOUT_BOREALIS });
+
+    // The figures, the label and the reported scope all fall back to
+    // the workspace together — the view must not keep measuring the
+    // vanished project under a "Whole workspace" label.
+    expect(currentCount()).toBe("5");
+    expect(
+      (screen.getByTestId("backlog-scope") as HTMLSelectElement).value,
+    ).toBe("workspace:");
+    expect(screen.getByTestId("backlog-summary")).toHaveTextContent(
+      "the whole workspace",
+    );
+    expect(reportedScope).toEqual({ dimension: "workspace", gid: null });
   });
 
   it("states a shrinking and a steady trend in the reader's words", () => {
-    // 5 March held four open tasks and 6 March three: the backlog
+    // 5 March held five open tasks and 6 March four: the backlog
     // shrank over that window.
     renderView({ range: { start: day("2026-03-05"), end: day("2026-03-06") } });
     expect(screen.getByTestId("backlog-trend-summary")).toHaveTextContent(
-      "The incomplete task count shrank from 4 to 3 over the period.",
+      "The incomplete task count shrank from 5 to 4 over the period.",
     );
 
     cleanup();
 
-    // 7 and 8 March held the same four tasks: the backlog was steady.
+    // 7 and 8 March held the same five tasks: the backlog was steady.
     renderView({ range: { start: day("2026-03-07"), end: day("2026-03-08") } });
     expect(screen.getByTestId("backlog-trend-summary")).toHaveTextContent(
-      "The incomplete task count was 4 at the start of the period and 4 at the end.",
+      "The incomplete task count was 5 at the start of the period and 5 at the end.",
     );
+  });
+
+  it("states that there is no backlog when no task is incomplete", () => {
+    renderView({ tasks: FINISHED_TASKS });
+
+    // FR-063 — an empty backlog is zero tasks, and the view says so
+    // rather than drawing a flat zero line and a table of empty
+    // drill-downs.
+    expect(currentCount()).toBe("0");
+    expect(currentEffort()).toBe("0 min");
+    expect(screen.getByTestId("backlog-unestimated")).toHaveTextContent(
+      "There are no incomplete tasks.",
+    );
+    expect(screen.getByTestId("backlog-empty")).toBeInTheDocument();
+    expect(screen.queryByTestId("backlog-trend-table")).not.toBeInTheDocument();
   });
 
   it("names a reporting team the workspace has no name for by its raw id", () => {
@@ -487,5 +750,12 @@ describe("BacklogView", () => {
 
     // The Raw Means Raw Rule: a raw identifier is shown as one.
     expect(option?.textContent).toBe("team-unnamed");
+
+    // And it is set in monospace where the scope is named, so a raw id
+    // never reads as a human name.
+    chooseScope("reportingTeam", "team-unnamed");
+    expect(screen.getByTestId("backlog-scope-raw")).toHaveTextContent(
+      "team-unnamed",
+    );
   });
 });

@@ -52,7 +52,7 @@ describe("ESLint flat configuration", () => {
       path.join(repoRoot, "src/domain/metrics/example.ts"),
     );
 
-    expect(typeof config).toBe("object");
+    if (!config) return expect.fail("calculateConfigForFile returned null");
     expect(config.rules).toBeDefined();
     expect(config.rules[PLUGIN_RULE_ID]).toBeDefined();
   });
@@ -67,10 +67,7 @@ describe("ESLint flat configuration", () => {
       path.join(repoRoot, "src/domain/metrics/example.ts"),
     );
 
-    const ruleEntry = config.rules[PLUGIN_RULE_ID] as unknown as [
-      number,
-      Record<string, unknown>,
-    ];
+    const ruleEntry = config.rules[PLUGIN_RULE_ID] as [number, Record<string, unknown>];
     expect(ruleEntry[0]).toBe(2);
 
     const selectors = JSON.stringify(ruleEntry[1]);

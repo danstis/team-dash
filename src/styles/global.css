@@ -367,16 +367,15 @@ a[data-testid="nav-settings"]:hover {
 /* Reporting dashboard (BSOD-781)                                             */
 /* -------------------------------------------------------------------------- */
 
-/* The dashboard masthead: the title and the scope line on the left, the
-   navigation on the right. The scope line is what makes a screenshot
-   of the dashboard stand on its own (DESIGN.md › The Masthead Rule). */
+/* Keep the title, scope, navigation and freshness together so the
+   dashboard stands on its own in a screenshot (DESIGN.md). */
 .td-dashboard__masthead {
   display: flex;
   flex-wrap: wrap;
   align-items: flex-start;
   justify-content: space-between;
-  gap: var(--td-space-3);
-  margin-bottom: var(--td-space-4);
+  gap: var(--td-space-2);
+  margin-bottom: var(--td-space-3);
 }
 
 .td-dashboard__identity h1 {
@@ -404,13 +403,14 @@ a[data-testid="nav-settings"]:hover {
   gap: var(--td-space-3);
 }
 
-/* The freshness row of the masthead: the refresh status (the
-   cached-versus-fresh label and the refresh action) sits under the
-   title and the navigation, so a screenshot of the dashboard states
-   what it shows and how fresh it is. */
+/* The masthead gap alone separates the freshness row from the title. */
 .td-dashboard__freshness {
   flex-basis: 100%;
-  margin-top: var(--td-space-3);
+}
+
+/* The masthead's bottom margin separates its refresh controls from the report. */
+.td-dashboard__freshness .td-refresh-controls {
+  margin-bottom: 0;
 }
 
 /* The task table's row action. The task name is a real button so the

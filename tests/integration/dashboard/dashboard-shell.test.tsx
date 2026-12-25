@@ -58,6 +58,12 @@
  *    guarantee, and each point's drill-down lists that measure's tasks
  *    only (FR-062).
  *
+ * 8. The masthead carries everything a screenshot of the report has
+ *    to stand on its own with — the workspace, the scope, the
+ *    reporting period and the freshness (DESIGN.md › The Masthead
+ *    Rule). BSOD-785 trims the masthead's height; this is the
+ *    contract that trim must not cost anything from.
+ *
  * Test-first discipline
  * ---------------------
  * Per Constitution Principle III this file lands with the failing test
@@ -1072,5 +1078,45 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
       "data-view-state",
       "empty",
     );
+  });
+  it("keeps the dashboard masthead's scope, navigation, and refresh action together (BSOD-785)", async () => {
+    await seedCommittedRefresh();
+    const handlesRef = renderDashboard();
+    await openTheGate(handlesRef);
+
+    const masthead = document.querySelector<HTMLElement>(
+      ".td-dashboard__masthead",
+    );
+    expect(masthead).not.toBeNull();
+    expect(masthead?.tagName).toBe("HEADER");
+    const header = within(masthead as HTMLElement);
+
+    expect(
+      header.getByRole("heading", { level: 1, name: /team dash/i }),
+    ).toBeInTheDocument();
+
+    const scope = await header.findByTestId("dashboard-scope");
+    await waitFor(() => {
+      expect(scope).toHaveTextContent("1 project");
+    });
+    expect(scope).toHaveTextContent("Team Dash Workspace");
+    expect(scope).toHaveTextContent(/Last \d+ days/);
+
+    expect(header.getByTestId("nav-settings")).toHaveAttribute(
+      "href",
+      "/settings",
+    );
+
+    const freshness = masthead?.querySelector<HTMLElement>(
+      ".td-dashboard__freshness",
+    );
+    expect(freshness).not.toBeNull();
+    const row = within(freshness as HTMLElement);
+    expect(row.getByTestId("refresh-status")).toBeInTheDocument();
+    expect(await row.findByTestId("freshness-banner")).toBeInTheDocument();
+    const controls = row.getByTestId("refresh-controls");
+    expect(
+      within(controls).getByRole("button", { name: "Refresh" }),
+    ).toBeEnabled();
   });
 });

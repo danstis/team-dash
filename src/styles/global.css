@@ -884,6 +884,221 @@ a[data-testid="nav-settings"]:hover {
 }
 
 /* -------------------------------------------------------------------------- */
+/* Backlog view (BSOD-325)                                                    */
+/* -------------------------------------------------------------------------- */
+
+.td-backlog {
+  margin-bottom: var(--td-space-5);
+}
+
+.td-backlog__heading {
+  margin-bottom: var(--td-space-2);
+}
+
+.td-backlog__summary,
+.td-backlog__unestimated,
+.td-backlog__trend-summary,
+.td-backlog__disclosure,
+.td-backlog__empty {
+  margin: 0 0 var(--td-space-3);
+  color: var(--td-color-text-secondary);
+  font-size: var(--td-font-size-sm);
+}
+
+/* The scope control: a label and a select on one row. */
+.td-backlog__scope {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--td-space-2) var(--td-space-3);
+  margin-bottom: var(--td-space-4);
+}
+
+.td-backlog__scope label {
+  margin: 0;
+  font-weight: var(--td-font-weight-medium);
+}
+
+.td-backlog__scope-select {
+  width: auto;
+  max-width: 100%;
+}
+
+/* The current figures: summary cards, each one a drill-down. */
+.td-backlog__cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--td-space-3);
+  margin-bottom: var(--td-space-3);
+}
+
+.td-backlog__card {
+  display: flex;
+  flex: 1 1 12rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--td-space-1);
+  margin: 0;
+  padding: var(--td-space-3) var(--td-space-4);
+  background: var(--td-color-surface);
+  border: 1px solid var(--td-color-border);
+  border-radius: var(--td-radius-md);
+  text-align: left;
+}
+
+.td-backlog__card:hover:not(:disabled) {
+  background: var(--td-color-surface-raised);
+  border-color: var(--td-color-border-strong);
+}
+
+.td-backlog__card-label {
+  color: var(--td-color-text-secondary);
+  font-size: var(--td-font-size-sm);
+  font-weight: var(--td-font-weight-medium);
+}
+
+.td-backlog__card-value {
+  color: var(--td-color-text-primary);
+  font-size: var(--td-font-size-2xl);
+  font-weight: var(--td-font-weight-semibold);
+  line-height: var(--td-line-height-tight);
+}
+
+.td-backlog__trend-heading {
+  margin-bottom: var(--td-space-2);
+}
+
+/* The trend's count↔effort switch stands on its own row, so it does
+   not wear the filter bar's bordered strip. */
+.td-backlog .td-chart-controls__toggle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--td-space-3);
+  margin: 0 0 var(--td-space-3);
+  padding: 0;
+  background: none;
+  border: 0;
+}
+
+.td-backlog .td-chart-controls__toggle legend {
+  float: left;
+  padding: 0;
+  margin-right: var(--td-space-3);
+  font-size: var(--td-font-size-sm);
+  font-weight: var(--td-font-weight-medium);
+  color: var(--td-color-text-secondary);
+}
+
+.td-backlog .td-chart-controls__toggle label {
+  margin: 0;
+}
+
+/* The chart surface. The trend takes its colours from the chart
+   tokens, in their fixed categorical order, so it is themed like every
+   other chart in the app and clears the graphical-object floor in both
+   light and dark mode. */
+.td-backlog__figure {
+  padding: var(--td-space-3);
+  margin-bottom: var(--td-space-4);
+  background: var(--td-chart-surface);
+  border: 1px solid var(--td-color-border);
+  border-radius: var(--td-radius-md);
+}
+
+.td-backlog__grid line {
+  stroke: var(--td-chart-grid);
+}
+
+.td-backlog__axis line,
+.td-backlog__axis path {
+  stroke: var(--td-chart-axis);
+}
+
+.td-backlog__axis text {
+  fill: var(--td-chart-ink-secondary);
+  font-size: var(--td-font-size-sm);
+}
+
+.td-backlog__area .recharts-area-area {
+  fill: color-mix(in srgb, var(--td-chart-series-1) 18%, transparent);
+  stroke: none;
+}
+
+.td-backlog__area .recharts-area-curve {
+  fill: none;
+  stroke: var(--td-chart-series-1);
+  stroke-width: 2;
+}
+
+.td-backlog__point {
+  fill: var(--td-chart-series-1);
+  stroke: var(--td-chart-surface);
+  stroke-width: 1;
+}
+
+.td-backlog__point--drillable {
+  cursor: pointer;
+}
+
+/* The tabular alternative: the same drill-down without a pointer
+   (FR-088). */
+.td-backlog__table {
+  width: 100%;
+  margin-bottom: var(--td-space-4);
+  border-collapse: collapse;
+  font-size: var(--td-font-size-sm);
+}
+
+.td-backlog__table caption {
+  margin-bottom: var(--td-space-2);
+  color: var(--td-color-text-secondary);
+  text-align: left;
+}
+
+.td-backlog__table th,
+.td-backlog__table td {
+  padding: var(--td-space-2);
+  border-bottom: 1px solid var(--td-color-border);
+  text-align: left;
+  vertical-align: top;
+}
+
+.td-backlog__drill-down {
+  display: block;
+  margin-top: var(--td-space-1);
+  padding: 0;
+  background: none;
+  border: none;
+  color: var(--td-color-accent);
+  font-size: var(--td-font-size-sm);
+  text-align: left;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.td-backlog__drill-down:hover {
+  color: var(--td-color-accent-hover);
+}
+
+/* Narrow viewports: the scope control and the cards stack, so neither
+   has to scroll sideways. */
+@media (max-width: 40rem) {
+  .td-backlog__scope {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .td-backlog__scope-select {
+    width: 100%;
+  }
+
+  .td-backlog__card {
+    flex: 1 1 100%;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* Drill-down panel (BSOD-321)                                                */
 /* -------------------------------------------------------------------------- */
 

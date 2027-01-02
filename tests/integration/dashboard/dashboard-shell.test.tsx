@@ -661,11 +661,18 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
     expect(screen.getAllByTestId("task-row")).toHaveLength(2);
 
     // US4 — the metric section and its two controls.
-    expect(screen.getByTestId("count-effort-toggle")).toBeInTheDocument();
+    // Each metric section carries its own count↔effort switch (the
+    // shared control supports several on one page), so the report has
+    // one for the work chart and one for the backlog trend.
+    expect(screen.getAllByTestId("count-effort-toggle")).toHaveLength(2);
     expect(screen.getByTestId("group-by-selector")).toBeInTheDocument();
     expect(
       screen.getByTestId("work-added-completed-chart"),
     ).toBeInTheDocument();
+
+    // US5 — the backlog section is mounted on the live route too, not
+    // merely tested in isolation.
+    expect(screen.getByTestId("backlog-view")).toBeInTheDocument();
 
     // The first-run surface is gone — the dashboard has data now.
     expect(screen.queryByTestId("empty-dashboard")).toBeNull();
@@ -743,7 +750,7 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
     ).toHaveTextContent(/number of items added and completed/i);
 
     // FR-061 — the effort view is a separate view of the same bucket.
-    fireEvent.click(screen.getByRole("radio", { name: /estimated effort/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "Estimated effort" }));
     await waitFor(() => {
       expect(
         screen.getByTestId("work-added-completed-summary"),
@@ -769,7 +776,7 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
     await screen.findByTestId("work-added-completed-chart");
 
     // FR-061 — the reader moves to the effort view …
-    fireEvent.click(screen.getByRole("radio", { name: /estimated effort/i }));
+    fireEvent.click(screen.getByRole("radio", { name: "Estimated effort" }));
     await waitFor(() => {
       expect(
         screen.getByTestId("work-added-completed-summary"),
@@ -791,7 +798,7 @@ describe("BSOD-781 (T-UI1) — the live reporting dashboard on `/`", () => {
       screen.getByTestId("work-added-completed-summary"),
     ).toHaveTextContent(/estimated effort added and completed/i);
     expect(
-      screen.getByRole("radio", { name: /estimated effort/i }),
+      screen.getByRole("radio", { name: "Estimated effort" }),
     ).toBeChecked();
   });
 
